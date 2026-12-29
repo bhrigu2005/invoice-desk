@@ -1,0 +1,4 @@
+flask>=3
+gunicorn
+google-genai
+pypdf

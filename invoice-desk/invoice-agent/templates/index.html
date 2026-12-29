@@ -1,0 +1,59 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Invoice Desk</title><style>
+body{font:15px/1.45 system-ui,sans-serif;background:#f5f6f8;color:#1c2330;margin:0}
+main{max-width:1100px;margin:auto;padding:20px}h1{margin:0}h2{font-size:16px;margin:0 0 10px}
+.card{background:#fff;border:1px solid #e2e5ea;border-radius:10px;padding:16px;margin-top:14px}
+button{font:inherit;border:1px solid #c9ced8;background:#fff;border-radius:6px;padding:6px 11px;cursor:pointer;margin:3px}
+.grid{display:grid;grid-template-columns:1.2fr 1fr;gap:14px}@media(max-width:800px){.grid{grid-template-columns:1fr}}
+.stage{display:flex;gap:10px;padding:7px 0;border-bottom:1px solid #eef0f3}.stage b{width:90px;flex-shrink:0;text-transform:capitalize}
+.tag{font-size:12px;font-weight:700;border-radius:5px;padding:2px 7px;height:fit-content;min-width:66px;text-align:center;background:#eceef2;color:#667}
+.APPROVE{background:#dcf5e3;color:#14703a}.REVIEW{background:#fff0c9;color:#8a5a00}.HOLD{background:#ffe2cc;color:#a14300}
+.REJECT,.ERROR{background:#fbdcdc;color:#a31d1d}.RUNNING{background:#dbe8ff;color:#1f4fbf}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:6px;border-bottom:1px solid #eef0f3;vertical-align:top}
+tr[data-id]{cursor:pointer}.stats{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px}.stats div{padding:8px 16px;border-radius:8px}
+pre{white-space:pre-wrap;background:#f5f6f8;padding:10px;border-radius:6px;font:13px/1.4 inherit}
+</style></head><body><main>
+<h1>Invoice Desk</h1><div>Upload a vendor invoice. See every check, and why it was approved, held or rejected.</div>
+<div class="card"><h2>1. Choose an invoice</h2>
+<input type="file" id="file" accept="application/pdf"><button id="go">Process invoice</button>
+<div>Test invoices: {% for s in samples %}<button data-sample="{{s}}">{{s[:-4].replace('_',' ')}}</button>{% endfor %}</div></div>
+<div class="grid"><div class="card"><h2 id="title">2. Live run</h2><div id="stages"></div><div id="result"></div></div>
+<div class="card"><h2>Extracted from the invoice</h2><div id="fields">Nothing yet.</div></div></div>
+<div class="card"><h2>3. Dashboard of past runs</h2><div class="stats" id="stats"></div>
+<table><thead><tr><th>Run</th><th>Time (IST)</th><th>File</th><th>Vendor</th><th>PO</th><th>Amount</th><th>Status</th></tr></thead><tbody id="rows"></tbody></table>
+<button id="reset">Reset demo data</button></div></main>
+<script>
+const STAGES={{stages|tojson}}, $=s=>document.querySelector(s);
+const esc=v=>String(v??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const tag=v=>`<span class="tag ${esc(v)}">${esc(v==='APPROVE'?'PASS':v)}</span>`;
+let current=null, timer=null;
+async function api(url,opt){const r=await fetch(url,opt);if(!r.ok){const t=await r.text();alert((t.match(/<p>(.*?)<\/p>/)||[,'Request failed'])[1]);throw t}return r.json()}
+function show(r){
+  $('#title').textContent=`2. Run #${r.id}: ${r.file}`;
+  $('#stages').innerHTML=STAGES.map(n=>{const s=(r.stages||{})[n]||{verdict:'waiting',detail:''};
+    return `<div class="stage">${tag(s.verdict)}<b>${n}</b><span>${esc(s.detail)}</span></div>`}).join('');
+  let h='';
+  if(r.state==='done'){h=`<p>Final: <span class="tag ${esc(r.status)}">${esc(r.status)}</span> ${esc(r.summary)}</p>`;
+    if(r.message)h+=`<pre>${esc(r.message)}</pre>`;
+    (r.audit||[]).forEach(a=>h+=`<p><i>${esc(a)}</i></p>`);
+    if(r.status==='REVIEW')h+=`<button data-review="APPROVE">Reviewer: approve</button><button data-review="REJECT">Reviewer: reject</button>`}
+  $('#result').innerHTML=h;
+  const i=r.invoice;
+  $('#fields').innerHTML=i?'<table>'+['vendor_name','invoice_number','invoice_date','po_number','currency','subtotal','tax','total']
+    .map(k=>`<tr><th>${k.replace('_',' ')}</th><td>${esc(i[k])}</td></tr>`).join('')+'</table><p><b>Line items</b></p>'+
+    (i.line_items||[]).map(l=>`<div>${esc(l.description)}: ${esc(l.amount)}</div>`).join('')+`<p>Read by: ${esc(r.extractor)}</p>`:'Reading…';
+}
+async function refresh(){const a=await api('/api/runs');
+  const n=s=>a.filter(r=>r.status===s).length;
+  $('#stats').innerHTML=`<div class="tag">${a.length} runs</div>`+['APPROVE','REVIEW','HOLD','REJECT','ERROR'].map(s=>`<div class="tag ${s}">${n(s)} ${s}</div>`).join('');
+  $('#rows').innerHTML=a.map(r=>`<tr data-id="${r.id}"><td>#${r.id}</td><td>${esc(r.created)}</td><td>${esc(r.file)}</td><td>${esc(r.vendor)}</td><td>${esc(r.po)}</td><td>${esc(r.amount?.toLocaleString('en-IN'))}</td><td><span class="tag ${esc(r.status)}">${esc(r.status||'RUNNING')}</span></td></tr>`).join('')}
+async function watch(id){clearTimeout(timer);current=id;const r=await api('/api/runs/'+id);if(current!==id)return;show(r);
+  if(r.state==='running')timer=setTimeout(()=>watch(id),400);else refresh()}
+document.addEventListener('click',async e=>{const t=e.target,row=t.closest('tr[data-id]');
+  if(t.dataset.sample)watch((await api('/api/sample/'+encodeURIComponent(t.dataset.sample),{method:'POST'})).id);
+  else if(t.id==='go'){const f=$('#file').files[0];if(!f)return alert('Choose a PDF first');const d=new FormData();d.append('invoice',f);watch((await api('/api/upload',{method:'POST',body:d})).id)}
+  else if(t.dataset.review){await api(`/api/runs/${current}/review/${t.dataset.review}`,{method:'POST'});watch(current)}
+  else if(t.id==='reset'){if(confirm('Delete all past runs?')){await api('/api/reset',{method:'POST'});location.reload()}}
+  else if(row){watch(+row.dataset.id);scrollTo({top:0,behavior:'smooth'})}});
+refresh();
+</script></body></html>
